@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QPushBu
                              QFormLayout, QLineEdit, QCheckBox, QMenu, QToolButton, QTextEdit)
 
 APP_NAAM = "DraveSchrijf"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 
 BG, PANEL, VAK, ZILVER, GRIJS, ACCENT, GOUD = "#0e0e11", "#16161b", "#121216", "#e6e6ea", "#8a8a94", "#6fa3d6", "#ffb347"
 
