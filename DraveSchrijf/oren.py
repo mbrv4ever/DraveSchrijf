@@ -23,6 +23,15 @@ except Exception:  # pragma: no cover
 # Namen die de spraakherkenning anders verkeerd schrijft (je kunt er in Instellingen zelf woorden bij zetten)
 STANDAARD_WOORDEN = ["DraveSchrijf", "Dravenlock", "Drave", "Leon", "Claudio"]
 
+# Zinnen die Whisper soms verzint uit stilte of ruis (spookzinnen) - die gooien we weg
+SPOOKZINNEN = ["ondertiteld door", "ondertiteling", "bedankt voor het kijken", "bedankt voor het luisteren",
+               "tot de volgende keer", "abonneer", "amara.org", "tv gelderland", "copyright",
+               "thank you for watching", "subtitles by", "muziek", "applaus"]
+
+# Hint voor het oor: zo weet Whisper dat er rustig Nederlands met een Gelderse tongval komt
+DIALECT_HINT = ("Dit is rustig en zacht gesproken Nederlands, met een Gelderse en Brabantse tongval. "
+                "Gewone zinnen voor een brief, een boek of een verhaal.")
+
 MODELLEN = [("tiny", "Heel snel, minder precies"), ("base", "Snel (aanbevolen)"),
             ("small", "Preciezer, trager"), ("medium", "Heel precies, traag")]
 
@@ -100,7 +109,8 @@ class Oren:
     def _cb(self, indata, frames, tijd, status):
         try:
             self._stukken.append(indata.copy())
-            self._niveau = min(1.0, float(np.sqrt(np.mean(indata ** 2))) * 12)
+            # gevoeliger meter: ook zacht praten laat het balkje goed uitslaan
+            self._niveau = min(1.0, float(np.sqrt(np.sqrt(np.mean(indata ** 2)))) * 3.2)
         except Exception:
             pass
 
@@ -150,20 +160,57 @@ class Oren:
     def warm_op(self):
         threading.Thread(target=self._laad, daemon=True).start()
 
+    @staticmethod
+    def op_sterkte(audio, doel=0.12, max_versterking=15.0):
+        """Zachte stem eerst harder maken (net als bij DraveEmo).
+        Kijkt naar de hardste 40% van de stukjes (de stem, niet de stilte) en brengt die naar een vast niveau."""
+        try:
+            a = audio.astype("float32") - float(np.mean(audio))      # brom/scheefstand eruit
+            stuk = 1600                                                # 0,1 seconde
+            n = len(a) // stuk
+            if n < 2:
+                return a
+            rms = np.sqrt(np.mean(a[:n * stuk].reshape(n, stuk) ** 2, axis=1))
+            rms = np.sort(rms)[::-1]
+            stem = float(np.mean(rms[:max(1, int(n * 0.4))]))
+            if stem < 1e-5:
+                return a
+            factor = min(max_versterking, max(1.0, doel / stem))
+            return np.clip(a * factor, -1.0, 1.0).astype("float32")
+        except Exception:
+            return audio
+
+    @staticmethod
+    def _geen_spook(tekst):
+        t = (tekst or "").strip()
+        laag = t.lower().strip(" .,!?")
+        if not laag:
+            return ""
+        for z in SPOOKZINNEN:
+            if z in laag and (len(laag) <= len(z) + 30 or "amara" in laag):      # alleen als de hele zin (bijna) de spookzin is
+                return ""
+        return t
+
     def naar_tekst(self, audio):
         """Blokkerend: roep aan vanuit een thread."""
         if audio is None or len(audio) < self.sr // 4:
             return ""
         if not self._laad():
             return ""
+        audio = self.op_sterkte(audio)
         hulp = ", ".join(self.woorden)
-        pogingen = [dict(vad_filter=True, initial_prompt=hulp, hotwords=hulp),
-                    dict(vad_filter=True, initial_prompt=hulp),           # oudere faster-whisper: zonder hotwords
+        prompt = DIALECT_HINT + " Namen: " + hulp + "."
+        # minder streng stiltefilter: zacht praten wordt niet meer weggeknipt
+        vad = dict(threshold=0.3, min_speech_duration_ms=150, min_silence_duration_ms=800, speech_pad_ms=400)
+        pogingen = [dict(vad_filter=True, vad_parameters=vad, initial_prompt=prompt, hotwords=hulp),
+                    dict(vad_filter=True, initial_prompt=prompt),          # oudere faster-whisper
                     dict()]
         for extra in pogingen:
             try:
                 segs, _info = self._model.transcribe(audio, language=self.taal, beam_size=5 if extra else 1, **extra)
-                return self._verbeter(" ".join(s.text.strip() for s in segs).strip())
+                delen = [self._geen_spook(s.text) for s in segs
+                         if getattr(s, "no_speech_prob", 0.0) < 0.8]
+                return self._verbeter(" ".join(d for d in delen if d).strip())
             except TypeError:
                 continue
             except Exception:
